@@ -199,10 +199,11 @@ type
 constructor TSlimDelayedCallGuard.Create(AOwner: TComponent; AFixture: TSlimFixture; const AMemberName: String);
 begin
   inherited Create(AOwner);
-  FFixture := AFixture;
   FMemberName := AMemberName;
   // Owner is already detached when the destructor runs during the destruction of the owner
   FOwnerName := AOwner.ClassName;
+  // Armed last: the destructor of a guard whose constructor failed has no call to report as dropped
+  FFixture := AFixture;
 end;
 
 destructor TSlimDelayedCallGuard.Destroy;
@@ -593,10 +594,13 @@ begin
         Info : TDelayedInfo;
       begin
         try
-          if AFixtureInstance.HasDelayedInfo(ASlimMember, Info) then
-            AFixtureInstance.InitDelayedEvent
-          else
+          if not AFixtureInstance.HasDelayedInfo(ASlimMember, Info) then
             raise Exception.CreateFmt('%s.HasDelayedInfo for the method "%s" not defined', [AInstance.ClassName, ASlimMember.Name]);
+          // An override may take the owner from the state of the application, like the focused
+          // form, and come back empty. Without an owner the call cannot be scheduled.
+          if not Assigned(Info.Owner) then
+            raise Exception.CreateFmt('%s.HasDelayedInfo for the method "%s" names no owner for the delayed call', [AInstance.ClassName, ASlimMember.Name]);
+          AFixtureInstance.InitDelayedEvent;
 
           Guard := TSlimDelayedCallGuard.Create(Info.Owner, AFixtureInstance, ASlimMember.Name);
           try

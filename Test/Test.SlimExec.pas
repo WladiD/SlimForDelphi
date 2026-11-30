@@ -59,7 +59,7 @@ type
   private
     procedure Execute(AStmts: TSlimList; ACheckResponseProc: TProc<TSlimList>);
     procedure PumpMessages;
-    function RunDelayedCallInExecutorThread(const AMethodName: String; ADone: TEvent; const AAfterFree: TProc): IFuture<String>;
+    function RunDelayedCallInExecutorThread(const AMethodName: String; ADone: TEvent; const AAfterFree: TProc; const AFixtureName: String = 'DelayedFixture'): IFuture<String>;
     function ServeDelayedCall(ADone: TEvent; const ABetweenPasses: TProc): Boolean;
     procedure WaitForDone(AEvent: TEvent);
   protected
@@ -90,6 +90,13 @@ type
     /// </summary>
     [Test]
     procedure DelayedWaitMustNotHangWhenOwnerDiesBeforeCall;
+    /// <summary>
+    ///   HasDelayedInfo claims a delayed call, but names no owner for it: the call cannot be
+    ///   scheduled. The response must say so, and the hook must see that one exception only - not a
+    ///   crash on the missing owner, and no dropped call reported on top of it.
+    /// </summary>
+    [Test]
+    procedure DelayedCallWithoutOwnerIsRejectedOnce;
     /// <summary>
     ///   A fixture that owns a window of the main thread (as every fixture does that schedules a
     ///   delayed call on a form) is replaced by a second make on the executor thread. The fixture
@@ -236,6 +243,18 @@ type
     procedure FailDelayedWithoutRaise;
     [SlimMemberSyncMode(smSynchronizedAndDelayedManual)]
     procedure RunDelayedManual;
+    [SlimMemberSyncMode(smSynchronizedAndDelayed)]
+    procedure RunDelayed;
+  end;
+
+  /// <summary>
+  ///   Claims a delayed call without naming an owner for it, like a fixture that takes the focused
+  ///   form as owner while no form has the focus.
+  /// </summary>
+  [SlimFixture('OwnerlessDelayedFixture')]
+  TSlimOwnerlessDelayedFixture = class(TSlimFixture)
+  public
+    function HasDelayedInfo(AMember: TRttiMember; var AInfo: TDelayedInfo): Boolean; override;
     [SlimMemberSyncMode(smSynchronizedAndDelayed)]
     procedure RunDelayed;
   end;
@@ -785,7 +804,7 @@ begin
   end;
 end;
 
-function TestSlimExecutor.RunDelayedCallInExecutorThread(const AMethodName: String; ADone: TEvent; const AAfterFree: TProc): IFuture<String>;
+function TestSlimExecutor.RunDelayedCallInExecutorThread(const AMethodName: String; ADone: TEvent; const AAfterFree: TProc; const AFixtureName: String): IFuture<String>;
 begin
   Result := TTask.Future<String>(
     function: String
@@ -805,7 +824,7 @@ begin
           Context.InitAllMembers;
           Executor := TSlimExecutor.Create(Context);
           Stmts := SlimList([
-            SlimList(['id_1', 'make', 'instance_1', 'DelayedFixture']),
+            SlimList(['id_1', 'make', 'instance_1', AFixtureName]),
             SlimList(['id_2', 'call', 'instance_1', AMethodName])]);
           try
             Reply := Executor.Execute(Stmts);
@@ -951,6 +970,35 @@ begin
     Assert.Contains(Response.Value, TSlimConsts.ExceptionResponse);
     Assert.Contains(Response.Value, 'destroyed before the call could run');
   finally
+    Done.Free;
+  end;
+end;
+
+procedure TestSlimExecutor.DelayedCallWithoutOwnerIsRejectedOnce;
+var
+  HookCalls : Integer;
+  HookReport: String;
+begin
+  HookCalls := 0;
+  TSlimFixture.OnUnexpectedException :=
+    procedure(AException: Exception)
+    begin
+      Inc(HookCalls);
+      HookReport := AException.ClassName + ': ' + AException.Message;
+    end;
+  var Done: TEvent := TEvent.Create(nil, True, False, '');
+  try
+    var Response: IFuture<String> := RunDelayedCallInExecutorThread('RunDelayed', Done, nil, 'OwnerlessDelayedFixture');
+
+    WaitForDone(Done);
+
+    Assert.Contains(Response.Value, TSlimConsts.ExceptionResponse);
+    Assert.Contains(Response.Value, 'names no owner for the delayed call');
+    Assert.AreEqual(1, HookCalls, 'The hook should see the rejected call once, and nothing else');
+    Assert.AreEqual(TSlimConsts.ExceptionResponse + ':' + HookReport, Response.Value,
+      'The hook should see the exception the response reports');
+  finally
+    TSlimFixture.OnUnexpectedException := nil;
     Done.Free;
   end;
 end;
@@ -1575,6 +1623,18 @@ procedure TSlimDelayedFixture.RunDelayed;
 begin
 end;
 
+{ TSlimOwnerlessDelayedFixture }
+
+function TSlimOwnerlessDelayedFixture.HasDelayedInfo(AMember: TRttiMember; var AInfo: TDelayedInfo): Boolean;
+begin
+  AInfo := Default(TDelayedInfo);
+  Result := True;
+end;
+
+procedure TSlimOwnerlessDelayedFixture.RunDelayed;
+begin
+end;
+
 { TSlimWindowOwnerFixture }
 
 destructor TSlimWindowOwnerFixture.Destroy;
@@ -1713,6 +1773,7 @@ RegisterSlimFixture(TMySutFixture);
 RegisterSlimFixture(TMyImportedFixture);
 RegisterSlimFixture(TSlimReflectObjectFixture);
 RegisterSlimFixture(TSlimDelayedFixture);
+RegisterSlimFixture(TSlimOwnerlessDelayedFixture);
 RegisterSlimFixture(TSlimBrokenConstructorFixture);
 
 TDUnitX.RegisterTestFixture(TestContext);
