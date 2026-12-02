@@ -49,6 +49,7 @@ type
     FExecutor  : TSlimExecutor;
     FMockLogger: TMockSlimLogger;
     FServer    : TTestableSlimServer;
+    function CallMySutFixture(const AMethodName: String): String;
   public
     [Setup]
     procedure Setup;
@@ -56,9 +57,23 @@ type
     procedure TearDown;
     [Test]
     procedure TestLoggingHook;
+    /// <summary>
+    ///   The reason of an ignore must stay out of the response, or FitNesse counts an exception.
+    ///   The log is the only place left for it.
+    /// </summary>
+    [Test]
+    procedure IgnoreReasonGoesToTheLogOnly;
+    [Test]
+    procedure IgnoreWithoutReasonLogsNoEvent;
   end;
 
 implementation
+
+uses
+
+  Slim.Common,
+
+  Test.SlimExec;
 
 { TMockSlimLogger }
 
@@ -178,6 +193,61 @@ begin
   Assert.StartsWith('RESULT:', FMockLogger.LogContent[4]);
   Assert.Contains(FMockLogger.LogContent[4], '42');
   Assert.AreEqual('EXIT', FMockLogger.LogContent[5]);
+end;
+
+/// <summary>
+///   Makes a MySutFixture (defined in Test.SlimExec), calls AMethodName on it with the mock logger
+///   attached and returns the response of that call.
+/// </summary>
+function TestSlimLogger.CallMySutFixture(const AMethodName: String): String;
+var
+  List   : TSlimList;
+  Request: String;
+begin
+  FServer.Logger := FMockLogger;
+
+  List := SlimList([
+    SlimList(['id1', 'make', 'inst1', 'MySutFixture']),
+    SlimList(['id2', 'call', 'inst1', AMethodName])]);
+  try
+    Request := SlimListSerialize(List);
+  finally
+    List.Free;
+  end;
+
+  List := FServer.ExecutePublic(FExecutor, Request);
+  try
+    Assert.AreEqual(2, List.Count, 'Should return results for 2 instructions');
+    Result := TSlimList(List[1])[1].ToString;
+  finally
+    List.Free;
+  end;
+end;
+
+procedure TestSlimLogger.IgnoreReasonGoesToTheLogOnly;
+const
+  BareTag = TSlimConsts.ExceptionResponse + ':IGNORE_ALL_TESTS:';
+begin
+  Assert.AreEqual(BareTag, CallMySutFixture('RaiseIgnoreAllTestsWithReason'));
+
+  // Whole and unchanged, although the reason carries colons like the tag does
+  Assert.AreNotEqual(-1, FMockLogger.LogContent.IndexOf('EVENT:Ignore:' + TSlimIgnoringFixture.Reason),
+    'The log should name the reason of the ignore: ' + FMockLogger.LogContent.Text);
+  for var Line: String in FMockLogger.LogContent do
+  begin
+    if Line.StartsWith('RESULT:') then
+      Assert.IsFalse(Line.Contains(TSlimIgnoringFixture.Reason), 'The logged response should be the one FitNesse gets: ' + Line);
+  end;
+end;
+
+procedure TestSlimLogger.IgnoreWithoutReasonLogsNoEvent;
+const
+  BareTag = TSlimConsts.ExceptionResponse + ':IGNORE_ALL_TESTS:';
+begin
+  Assert.AreEqual(BareTag, CallMySutFixture('RaiseIgnoreAllTestsException'));
+
+  for var Line: String in FMockLogger.LogContent do
+    Assert.IsFalse(Line.StartsWith('EVENT:'), 'An ignore without a reason has nothing to log: ' + Line);
 end;
 
 initialization

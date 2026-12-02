@@ -59,7 +59,19 @@ type
     constructor Create(const AReason: String = '');
   end;
 
-  ESlimIgnore = class abstract(ESlimControlFlow);
+  /// <summary>
+  ///   FitNesse counts an ignore as ignored only if the response is exactly the bare tag
+  ///   (e.g. "__EXCEPTION__:IGNORE_ALL_TESTS:"). With a reason appended it draws the cell as
+  ///   ignored, but counts an exception and the page turns red. The Java Slim server of FitNesse
+  ///   sends the bare tag as well. The reason stays in Message for the log; the response takes
+  ///   ResponseMessage.
+  /// </summary>
+  ESlimIgnore = class abstract(ESlimControlFlow)
+  public
+    function Reason: String;
+    function ResponseMessage: String;
+  end;
+
   ESlimIgnoreScriptTest = class(ESlimIgnore) // IGNORE_SCRIPT_TEST
   public
     constructor Create(const AReason: String = '');
@@ -158,6 +170,25 @@ end;
 constructor ESlimStopSuite.Create(const AReason: String);
 begin
   CreateStandardException('ABORT_SLIM_SUITE', [], AReason);
+end;
+
+{ ESlimIgnore }
+
+function ESlimIgnore.Reason: String;
+begin
+  Result := Message.Substring(Length(ResponseMessage));
+end;
+
+function ESlimIgnore.ResponseMessage: String;
+var
+  LTagEnd: Integer;
+begin
+  // "__EXCEPTION__:IGNORE_ALL_TESTS:<reason>" -> "__EXCEPTION__:IGNORE_ALL_TESTS:"
+  LTagEnd := Message.IndexOf(':', Length(TSlimConsts.ExceptionResponse) + 1);
+  if LTagEnd < 0 then
+    Result := Message
+  else
+    Result := Message.Substring(0, LTagEnd + 1);
 end;
 
 { ESlimIgnoreScriptTest }

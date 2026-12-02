@@ -92,6 +92,10 @@ type
     FDelayedEvent: TEvent;
     FDelayedException: Exception;
     FDelayedOwner: TComponent;
+    /// <summary>
+    ///   Ignores the rest of the page (IgnoreAllTests) or of the script table (IgnoreScriptTest).
+    ///   AMessage goes to the Slim log only, FitNesse gets the bare tag (see ESlimIgnore).
+    /// </summary>
     procedure IgnoreAllTests(const AMessage: String = '');
     procedure IgnoreScriptTest(const AMessage: String = '');
     procedure StopSuite(const AMessage: String = '');

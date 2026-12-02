@@ -854,6 +854,15 @@ begin
     try
       Result := Stmt.Execute;
     except
+      // Only the bare tag goes to FitNesse, otherwise it counts the ignore as an exception
+      // (see ESlimIgnore). The reason ends up in the log.
+      on E: ESlimIgnore do
+      begin
+        FStopExecute := true;
+        if Assigned(FLogger) and (E.Reason <> '') then
+          FLogger.LogEvent('Ignore', E.Reason);
+        Exit(Stmt.ResponseException(ExceptClass(E.ClassType), E.ResponseMessage));
+      end;
       on E: ESlimControlFlow do
       begin
         FStopExecute := true;

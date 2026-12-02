@@ -140,6 +140,24 @@ type
     procedure FixtureWithPropertiesSyncModes;
     [Test]
     procedure IgnoreAllTestsPersistBug;
+    /// <summary>
+    ///   FitNesse counts an ignore as ignored only if the response is exactly the bare tag. With
+    ///   the reason appended it counts an exception, and the page turns red. Whatever the sync
+    ///   mode of the member, the reason must stay out of the response.
+    /// </summary>
+    [TestCase('AllTestsUnsynchronized', 'IgnoreAllTestsUnsynchronized,__EXCEPTION__:IGNORE_ALL_TESTS:')]
+    [TestCase('AllTestsSynchronized', 'IgnoreAllTestsSynchronized,__EXCEPTION__:IGNORE_ALL_TESTS:')]
+    [TestCase('AllTestsDelayed', 'IgnoreAllTestsDelayed,__EXCEPTION__:IGNORE_ALL_TESTS:')]
+    [TestCase('ScriptTestUnsynchronized', 'IgnoreScriptTestUnsynchronized,__EXCEPTION__:IGNORE_SCRIPT_TEST:')]
+    [TestCase('ScriptTestSynchronized', 'IgnoreScriptTestSynchronized,__EXCEPTION__:IGNORE_SCRIPT_TEST:')]
+    [TestCase('ScriptTestDelayed', 'IgnoreScriptTestDelayed,__EXCEPTION__:IGNORE_SCRIPT_TEST:')]
+    procedure IgnoreWithReasonAnswersWithTheBareTag(const AMethodName, AExpectedResponse: String);
+    /// <summary>
+    ///   An ignore with a reason still ends the list of statements, like every control flow
+    ///   exception: what follows it must not be executed.
+    /// </summary>
+    [Test]
+    procedure IgnoreWithReasonStopsTheRemainingStatements;
     [Test]
     procedure ImportTable;
     [Test]
@@ -284,6 +302,33 @@ type
   end;
 
   /// <summary>
+  ///   Ignores with a reason, once per kind of ignore and sync mode of the member.
+  /// </summary>
+  [SlimFixture('IgnoringFixture')]
+  TSlimIgnoringFixture = class(TSlimFixture)
+  private
+    FDummyOwner: TComponent;
+  public const
+    /// <summary>Carries colons on purpose: the tag of the response ends with one</summary>
+    Reason = 'Not applicable here: the prerequisite is missing: skipped';
+  public
+    constructor Create;
+    destructor Destroy; override;
+    [SlimMemberSyncMode(smSynchronizedAndDelayed)]
+    procedure IgnoreAllTestsDelayed;
+    [SlimMemberSyncMode(smSynchronized)]
+    procedure IgnoreAllTestsSynchronized;
+    [SlimMemberSyncMode(smUnsynchronized)]
+    procedure IgnoreAllTestsUnsynchronized;
+    [SlimMemberSyncMode(smSynchronizedAndDelayed)]
+    procedure IgnoreScriptTestDelayed;
+    [SlimMemberSyncMode(smSynchronized)]
+    procedure IgnoreScriptTestSynchronized;
+    [SlimMemberSyncMode(smUnsynchronized)]
+    procedure IgnoreScriptTestUnsynchronized;
+  end;
+
+  /// <summary>
   ///   Owns a window of the main thread and records in which thread it was destroyed.
   /// </summary>
   [SlimFixture('WindowOwner')]
@@ -337,6 +382,7 @@ type
     function AnyObject: TObject;
     procedure RaiseStopException;
     procedure RaiseIgnoreAllTestsException;
+    procedure RaiseIgnoreAllTestsWithReason;
     procedure RaiseUnexpected;
     function SystemUnderTest: TObject; override;
   end;
@@ -1113,6 +1159,41 @@ begin
     end);
 end;
 
+procedure TestSlimExecutor.IgnoreWithReasonAnswersWithTheBareTag(const AMethodName, AExpectedResponse: String);
+begin
+  var Done: TEvent := TEvent.Create(nil, True, False, '');
+  try
+    var Response: IFuture<String> := RunDelayedCallInExecutorThread(AMethodName, Done, nil, 'IgnoringFixture');
+
+    WaitForDone(Done);
+
+    Assert.AreEqual(AExpectedResponse, Response.Value,
+      'FitNesse counts anything but the bare tag as an exception');
+  finally
+    Done.Free;
+  end;
+end;
+
+procedure TestSlimExecutor.IgnoreWithReasonStopsTheRemainingStatements;
+begin
+  var Stmts: TSlimList := FGarbage.Collect(
+    SlimList([
+      SlimList(['id_1', 'make', 'instance_1', 'MySutFixture']),
+      SlimList(['id_2', 'call', 'instance_1', 'RaiseIgnoreAllTestsWithReason']),
+      SlimList(['id_3', 'call', 'instance_1', 'AnswerOfLife']) // This should not execute
+    ]));
+  Execute(Stmts,
+    procedure(AResponse: TSlimList)
+    var
+      CallResponse: TSlimList;
+    begin
+      Assert.AreEqual(2, Integer(AResponse.Count));
+      Assert.IsTrue(TryGetSlimListById(AResponse, 'id_2', CallResponse));
+      Assert.AreEqual(TSlimConsts.ExceptionResponse + ':IGNORE_ALL_TESTS:', CallResponse[1].ToString);
+      Assert.IsFalse(TryGetSlimListById(AResponse, 'id_3', CallResponse));
+    end);
+end;
+
 procedure TestSlimExecutor.StopTestExceptionTest;
 begin
   var Stmts: TSlimList := FGarbage.Collect(
@@ -1556,6 +1637,11 @@ begin
   IgnoreAllTests;
 end;
 
+procedure TMySutFixture.RaiseIgnoreAllTestsWithReason;
+begin
+  IgnoreAllTests(TSlimIgnoringFixture.Reason);
+end;
+
 procedure TMySutFixture.RaiseUnexpected;
 begin
   raise EUnexpectedCrash.Create('Raised by the fixture');
@@ -1736,6 +1822,51 @@ procedure TSlimOwnerlessDelayedFixture.RunDelayed;
 begin
 end;
 
+{ TSlimIgnoringFixture }
+
+constructor TSlimIgnoringFixture.Create;
+begin
+  inherited;
+  FDummyOwner := TComponent.Create(nil);
+  DelayedOwner := FDummyOwner;
+end;
+
+destructor TSlimIgnoringFixture.Destroy;
+begin
+  FDummyOwner.Free;
+  inherited;
+end;
+
+procedure TSlimIgnoringFixture.IgnoreAllTestsDelayed;
+begin
+  IgnoreAllTests(Reason);
+end;
+
+procedure TSlimIgnoringFixture.IgnoreAllTestsSynchronized;
+begin
+  IgnoreAllTests(Reason);
+end;
+
+procedure TSlimIgnoringFixture.IgnoreAllTestsUnsynchronized;
+begin
+  IgnoreAllTests(Reason);
+end;
+
+procedure TSlimIgnoringFixture.IgnoreScriptTestDelayed;
+begin
+  IgnoreScriptTest(Reason);
+end;
+
+procedure TSlimIgnoringFixture.IgnoreScriptTestSynchronized;
+begin
+  IgnoreScriptTest(Reason);
+end;
+
+procedure TSlimIgnoringFixture.IgnoreScriptTestUnsynchronized;
+begin
+  IgnoreScriptTest(Reason);
+end;
+
 { TSlimWindowOwnerFixture }
 
 destructor TSlimWindowOwnerFixture.Destroy;
@@ -1875,6 +2006,7 @@ RegisterSlimFixture(TMyImportedFixture);
 RegisterSlimFixture(TSlimReflectObjectFixture);
 RegisterSlimFixture(TSlimDelayedFixture);
 RegisterSlimFixture(TSlimOwnerlessDelayedFixture);
+RegisterSlimFixture(TSlimIgnoringFixture);
 RegisterSlimFixture(TSlimBrokenConstructorFixture);
 
 TDUnitX.RegisterTestFixture(TestContext);
