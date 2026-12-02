@@ -300,8 +300,11 @@ begin
   LState.Clicked := '';
   LState.Closed := False;
 
+  // Not visible yet: a watchdog that looks at the window between the frame and its controls
+  // would read a dialog without text, and judge it by its title alone. A real dialog is
+  // complete when it appears - ShowWindow below shows this one once it is.
   LDialog := CreateWindowEx(WS_EX_TOPMOST, PChar(AWindowClass), PChar(ATitle),
-    WS_OVERLAPPED or WS_CAPTION or WS_SYSMENU or WS_VISIBLE,
+    WS_OVERLAPPED or WS_CAPTION or WS_SYSMENU,
     (GetSystemMetrics(SM_CXSCREEN) - DialogWidth) div 2,
     (GetSystemMetrics(SM_CYSCREEN) - DialogHeight) div 2,
     DialogWidth, DialogHeight, 0, 0, HInstance, nil);
