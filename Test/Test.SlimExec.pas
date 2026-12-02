@@ -24,6 +24,8 @@ uses
 
   DUnitX.TestFramework,
 
+  WDDT.DelayedMethod,
+
   Slim.Common,
   Slim.Exec,
   Slim.Fixture,
@@ -90,6 +92,19 @@ type
     /// </summary>
     [Test]
     procedure DelayedWaitMustNotHangWhenOwnerDiesBeforeCall;
+    /// <summary>
+    ///   A member with a manual delayed event schedules a second step on its owner and watches it
+    ///   with a guard of its own. The step runs, disarms the guard and fires the event: the call
+    ///   ends like any other.
+    /// </summary>
+    [Test]
+    procedure GuardedStepOfDelayedCallRuns;
+    /// <summary>
+    ///   The owner dies before that second step runs. The guard of the executor is long gone by
+    ///   then, so the guard of the member must wake the executor thread with an exception response.
+    /// </summary>
+    [Test]
+    procedure DelayedWaitMustNotHangWhenOwnerDiesBeforeGuardedStep;
     /// <summary>
     ///   HasDelayedInfo claims a delayed call, but names no owner for it: the call cannot be
     ///   scheduled. The response must say so, and the hook must see that one exception only - not a
@@ -224,10 +239,19 @@ type
     class var ReleaseDialog: Boolean;
     /// <summary>Counts delayed calls that returned after their fixture was destroyed</summary>
     class var ReturnedAfterDestroy: Integer;
+    /// <summary>Delay of the second step of ContinueInGuardedStep in milliseconds</summary>
+    class var GuardedStepDelayMs: Integer;
+    /// <summary>Set once ContinueInGuardedStep has scheduled its second step</summary>
+    class var GuardedStepScheduled: Boolean;
     /// <summary>Destroys the DelayedOwner of the last instance once a delayed call is scheduled on it</summary>
     class procedure FreeOwnerIfCallScheduled;
+    /// <summary>Destroys the DelayedOwner of the last instance once ContinueInGuardedStep has scheduled its second step</summary>
+    class procedure FreeOwnerIfGuardedStepScheduled;
     constructor Create;
     destructor Destroy; override;
+    /// <summary>Leaves the delayed event to a second step scheduled on the owner, watched by a guard</summary>
+    [SlimMemberSyncMode(smSynchronizedAndDelayedManual)]
+    procedure ContinueInGuardedStep;
     [SlimMemberSyncMode(smSynchronizedAndDelayed)]
     procedure FreeOwnerDuringCall;
     [SlimMemberSyncMode(smSynchronizedAndDelayed)]
@@ -974,6 +998,50 @@ begin
   end;
 end;
 
+procedure TestSlimExecutor.GuardedStepOfDelayedCallRuns;
+begin
+  TSlimDelayedFixture.LastInstance := nil;
+  TSlimDelayedFixture.GuardedStepScheduled := False;
+  TSlimDelayedFixture.GuardedStepDelayMs := 10;
+  var Done: TEvent := TEvent.Create(nil, True, False, '');
+  try
+    var Response: IFuture<String> := RunDelayedCallInExecutorThread('ContinueInGuardedStep', Done, nil);
+    var HangDetected: Boolean := ServeDelayedCall(Done, nil);
+
+    Assert.IsFalse(HangDetected, 'The executor thread waited forever for the second step of a delayed call');
+    Assert.IsTrue(TSlimDelayedFixture.GuardedStepScheduled, 'The member should have scheduled its second step');
+    Assert.AreEqual(TSlimConsts.VoidResponse, Response.Value);
+  finally
+    Done.Free;
+  end;
+end;
+
+procedure TestSlimExecutor.DelayedWaitMustNotHangWhenOwnerDiesBeforeGuardedStep;
+begin
+  TSlimDelayedFixture.LastInstance := nil;
+  TSlimDelayedFixture.GuardedStepScheduled := False;
+  // Far beyond the time the test serves the call: the step itself must never get to run
+  TSlimDelayedFixture.GuardedStepDelayMs := 60000;
+  var Done: TEvent := TEvent.Create(nil, True, False, '');
+  try
+    var Response: IFuture<String> := RunDelayedCallInExecutorThread('ContinueInGuardedStep', Done, nil);
+    var HangDetected: Boolean := ServeDelayedCall(Done,
+      procedure
+      begin
+        // After the member returned and before its second step is due
+        TSlimDelayedFixture.FreeOwnerIfGuardedStepScheduled;
+      end);
+
+    Assert.IsFalse(HangDetected, 'The executor thread waited forever for a second step that died with its owner');
+    Assert.IsTrue(TSlimDelayedFixture.GuardedStepScheduled, 'The member should have scheduled its second step');
+    Assert.Contains(Response.Value, TSlimConsts.ExceptionResponse);
+    Assert.Contains(Response.Value, 'destroyed before the call could run');
+    Assert.Contains(Response.Value, 'ContinueInGuardedStep');
+  finally
+    Done.Free;
+  end;
+end;
+
 procedure TestSlimExecutor.DelayedCallWithoutOwnerIsRejectedOnce;
 var
   HookCalls : Integer;
@@ -1572,6 +1640,39 @@ begin
     Instance.DelayedOwner := nil;
     Owner.Free;
   end;
+end;
+
+class procedure TSlimDelayedFixture.FreeOwnerIfGuardedStepScheduled;
+begin
+  var Instance: TSlimDelayedFixture := LastInstance;
+  if GuardedStepScheduled and Assigned(Instance) and Assigned(Instance.FDummyOwner) then
+  begin
+    // Detach first: destroying the owner wakes the executor thread, which may free the fixture
+    // while the owner is still being destroyed
+    var Owner: TComponent := Instance.FDummyOwner;
+    Instance.FDummyOwner := nil;
+    Instance.DelayedOwner := nil;
+    Owner.Free;
+  end;
+end;
+
+procedure TSlimDelayedFixture.ContinueInGuardedStep;
+begin
+  // Like a member that waits for a state of its form before it goes on: the second step lives in
+  // a timer owned by that form, and with a manual event nothing else would wake the executor
+  var Guard: TSlimDelayedCallGuard := TSlimDelayedCallGuard.Create(FDummyOwner, Self, 'ContinueInGuardedStep');
+  try
+    TDelayedMethod.Execute(
+      procedure
+      begin
+        Guard.Disarm;
+        TriggerDelayedEvent;
+      end, FDummyOwner, GuardedStepDelayMs);
+  except
+    Guard.Disarm;
+    raise;
+  end;
+  GuardedStepScheduled := True;
 end;
 
 procedure TSlimDelayedFixture.HoldLikeModalDialog;

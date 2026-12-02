@@ -177,53 +177,6 @@ implementation
 type
   TSlimFixtureAccess = class(TSlimFixture);
 
-  /// <summary>
-  ///   Watches over a scheduled delayed call. The call lives in a TDelayedMethod owned by the
-  ///   DelayedOwner of the fixture: if that owner is destroyed before the call ran, the guard dies
-  ///   with it and wakes the waiting executor thread with an exception, instead of leaving it in
-  ///   WaitForDelayedEvent forever. The delayed call disarms the guard when it starts.
-  /// </summary>
-  TSlimDelayedCallGuard = class(TComponent)
-  private
-    FFixture   : TSlimFixture;
-    FMemberName: String;
-    FOwnerName : String;
-  public
-    constructor Create(AOwner: TComponent; AFixture: TSlimFixture; const AMemberName: String); reintroduce;
-    destructor Destroy; override;
-    procedure Disarm;
-  end;
-
-{ TSlimDelayedCallGuard }
-
-constructor TSlimDelayedCallGuard.Create(AOwner: TComponent; AFixture: TSlimFixture; const AMemberName: String);
-begin
-  inherited Create(AOwner);
-  FMemberName := AMemberName;
-  // Owner is already detached when the destructor runs during the destruction of the owner
-  FOwnerName := AOwner.ClassName;
-  // Armed last: the destructor of a guard whose constructor failed has no call to report as dropped
-  FFixture := AFixture;
-end;
-
-destructor TSlimDelayedCallGuard.Destroy;
-begin
-  if Assigned(FFixture) then
-  begin
-    TSlimFixtureAccess(FFixture).SetDelayedException(
-      ESlim.CreateFmt('The delayed call of "%s" was dropped: its owner "%s" was destroyed before the call could run',
-        [FMemberName, FOwnerName]));
-    FFixture.TriggerDelayedEvent;
-  end;
-  inherited;
-end;
-
-procedure TSlimDelayedCallGuard.Disarm;
-begin
-  FFixture := nil;
-  Free;
-end;
-
 function StringToSlimInstruction(const AValue: String): TSlimInstruction;
 begin
   if SameText(AValue, 'call') then

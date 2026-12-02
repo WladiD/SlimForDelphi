@@ -170,6 +170,31 @@ type
   end;
 
   /// <summary>
+  ///   Watches over a scheduled step of a delayed call. The step lives in a component owned by
+  ///   AOwner, usually a timer on a form: if that owner is destroyed before the step ran, the guard
+  ///   dies with it and wakes the waiting executor thread with an exception, instead of leaving it
+  ///   in WaitForDelayedEvent forever. The step disarms the guard when it starts.
+  ///   The executor guards the delayed call itself this way. A member with a manual delayed event
+  ///   that schedules a further step on a component - a retry, a continuation - guards that step
+  ///   the same way: create the guard, schedule the step, and call Disarm first thing in the step,
+  ///   or right away if scheduling it failed. A guard left armed reports a dropped call when its
+  ///   owner dies, however much later that is.
+  /// </summary>
+  TSlimDelayedCallGuard = class(TComponent)
+  private
+    FFixture   : TSlimFixture;
+    FMemberName: String;
+    FOwnerName : String;
+  public
+    constructor Create(AOwner: TComponent; AFixture: TSlimFixture; const AMemberName: String); reintroduce;
+    destructor Destroy; override;
+    /// <summary>
+    ///   Ends the watch and frees the guard. The guard must not be touched after this call.
+    /// </summary>
+    procedure Disarm;
+  end;
+
+  /// <summary>
   /// Implements the methods of the decision table:
   /// https://fitnesse.org/FitNesse/UserGuide/WritingAcceptanceTests/SliM/DecisionTable.html
   ///
@@ -566,6 +591,36 @@ begin
     FreeByOwner
   else if Assigned(OnReleasedWhileDelayedCallInFlight) then
     OnReleasedWhileDelayedCallInFlight(Self, InFlight);
+end;
+
+{ TSlimDelayedCallGuard }
+
+constructor TSlimDelayedCallGuard.Create(AOwner: TComponent; AFixture: TSlimFixture; const AMemberName: String);
+begin
+  inherited Create(AOwner);
+  FMemberName := AMemberName;
+  // Owner is already detached when the destructor runs during the destruction of the owner
+  FOwnerName := AOwner.ClassName;
+  // Armed last: the destructor of a guard whose constructor failed has no call to report as dropped
+  FFixture := AFixture;
+end;
+
+destructor TSlimDelayedCallGuard.Destroy;
+begin
+  if Assigned(FFixture) then
+  begin
+    FFixture.SetDelayedException(
+      ESlim.CreateFmt('The delayed call of "%s" was dropped: its owner "%s" was destroyed before the call could run',
+        [FMemberName, FOwnerName]));
+    FFixture.TriggerDelayedEvent;
+  end;
+  inherited;
+end;
+
+procedure TSlimDelayedCallGuard.Disarm;
+begin
+  FFixture := nil;
+  Free;
 end;
 
 { TSlimDecisionTableFixture }
